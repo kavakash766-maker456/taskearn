@@ -1,0 +1,443 @@
+// This is your Prisma schema file for TaskEarn Pro
+// https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============= ENUMS =============
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  EMPLOYER
+  WORKER
+  MODERATOR
+  SUPPORT
+}
+
+enum JobStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum SubmissionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVISION_REQUESTED
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum MembershipPlan {
+  FREE
+  PRO
+  PREMIUM
+}
+
+enum TransactionType {
+  DEPOSIT
+  WITHDRAWAL
+  REFUND
+  COMMISSION
+  REFERRAL_BONUS
+  JOB_PAYMENT
+}
+
+enum ActivityType {
+  LOGIN
+  LOGOUT
+  JOB_CREATED
+  JOB_SUBMITTED
+  JOB_APPROVED
+  JOB_REJECTED
+  WITHDRAWAL_REQUESTED
+  WITHDRAWAL_APPROVED
+  PASSWORD_CHANGED
+  EMAIL_VERIFIED
+  PROFILE_UPDATED
+}
+
+enum ProofType {
+  TEXT
+  IMAGE
+  LINK
+}
+
+// ============= MODELS =============
+
+model User {
+  id                    String @id @default(cuid())
+  email                 String @unique
+  username              String @unique
+  password              String
+  firstName             String?
+  lastName              String?
+  avatar                String?
+  bio                   String?
+  role                  UserRole @default(WORKER)
+  emailVerified         Boolean @default(false)
+  emailVerificationToken String?
+  emailVerificationExpire DateTime?
+  
+  // 2FA
+  twoFAEnabled          Boolean @default(false)
+  twoFASecret           String?
+  
+  // Account status
+  isActive              Boolean @default(true)
+  isSuspended           Boolean @default(false)
+  suspensionReason      String?
+  suspensionDate        DateTime?
+  
+  // Profile info
+  verificationStatus    String @default("unverified") // unverified, pending, verified
+  idVerification        String? // ID document URL
+  addressVerificationStatus Boolean @default(false)
+  
+  // Banking (for employers/workers)
+  bankAccountNumber     String?
+  bankRoutingNumber     String?
+  bankHolderName        String?
+  
+  // Payment methods
+  stripeCustomerId      String?
+  
+  // Wallet
+  walletBalance         Float @default(0)
+  totalEarnings         Float @default(0)
+  totalSpent            Float @default(0)
+  
+  // Referral
+  referralCode          String @unique
+  referrerUserId        String?
+  referrer              User? @relation("Referrals", fields: [referrerUserId], references: [id])
+  referrals             User[] @relation("Referrals")
+  totalReferralEarnings Float @default(0)
+  
+  // Location
+  country               String?
+  city                  String?
+  timezone              String?
+  
+  // Membership
+  membershipPlan        MembershipPlan @default(FREE)
+  membershipExpire      DateTime?
+  
+  // Stats
+  rating                Float @default(5)
+  totalJobs             Int @default(0)
+  completedJobs         Int @default(0)
+  cancelledJobs         Int @default(0)
+  successRate           Float @default(100)
+  
+  // Settings
+  emailNotifications    Boolean @default(true)
+  pushNotifications     Boolean @default(true)
+  profilePublic         Boolean @default(true)
+  
+  // Timestamps
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  lastLogin             DateTime?
+  
+  // Relations
+  jobs                  Job[]
+  jobSubmissions        JobSubmission[]
+  reviews               Review[]
+  reviewsReceived       Review[] @relation("ReviewReceived")
+  deviceSessions        DeviceSession[]
+  activityLogs          ActivityLog[]
+  transactions          Transaction[]
+  withdrawalRequests    WithdrawalRequest[]
+  notificationPrefs     NotificationPreference?
+  
+  @@index([email])
+  @@index([username])
+  @@index([role])
+  @@index([referralCode])
+}
+
+model DeviceSession {
+  id                String @id @default(cuid())
+  userId            String
+  user              User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  ipAddress         String
+  userAgent         String
+  deviceName        String?
+  os                String?
+  browser           String?
+  
+  lastActivityAt    DateTime @default(now())
+  createdAt         DateTime @default(now())
+  
+  @@index([userId])
+}
+
+model Job {
+  id                String @id @default(cuid())
+  title             String
+  description       String
+  instructions      String
+  
+  category          String
+  skillTags         String[] // Array of skill tags
+  
+  employerId        String
+  employer          User @relation(fields: [employerId], references: [id], onDelete: Cascade)
+  
+  status            JobStatus @default(DRAFT)
+  
+  // Budget
+  budgetPerWorker   Float
+  totalBudget       Float
+  currency          String @default("USD")
+  
+  // Requirements
+  workersRequired   Int @default(1)
+  maxWorkersAccepted Int?
+  
+  // Proof
+  proofType         ProofType[] @default([TEXT])
+  
+  // Restrictions
+  locationRestriction String[] // Array of countries
+  minWorkerRating   Float @default(4)
+  
+  // Timeline
+  deadline          DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  completedAt       DateTime?
+  
+  // Status tracking
+  submissionsCount  Int @default(0)
+  approvalsCount    Int @default(0)
+  rejectionsCount   Int @default(0)
+  
+  // Escrow
+  escrowAmount      Float
+  escrowReleased    Boolean @default(false)
+  
+  // Settings
+  autoApprove       Boolean @default(false)
+  autoApproveDays   Int @default(3)
+  allowEdits        Boolean @default(true)
+  
+  // Relations
+  submissions       JobSubmission[]
+  reviews           Review[]
+  
+  @@index([employerId])
+  @@index([status])
+  @@index([category])
+  @@index([deadline])
+}
+
+model JobSubmission {
+  id                String @id @default(cuid())
+  jobId             String
+  job               Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  
+  workerId          String
+  worker            User @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  
+  // Proof
+  submissionText    String?
+  submissionImages  String[] // Array of image URLs
+  submissionLink    String?
+  
+  status            SubmissionStatus @default(PENDING)
+  submittedAt       DateTime @default(now())
+  
+  // Review
+  reviewNotes       String?
+  reviewedAt        DateTime?
+  reviewedBy        String? // Admin/Employer ID
+  
+  // Revision
+  revisionRequested Boolean @default(false)
+  revisionNotes     String?
+  
+  // Timestamps
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  // Anti-fraud
+  ipAddress         String?
+  deviceId          String?
+  duplicateSubmission Boolean @default(false)
+  
+  @@unique([jobId, workerId])
+  @@index([jobId])
+  @@index([workerId])
+  @@index([status])
+}
+
+model Review {
+  id                String @id @default(cuid())
+  
+  fromUserId        String
+  fromUser          User @relation(fields: [fromUserId], references: [id], onDelete: Cascade)
+  
+  toUserId          String
+  toUser            User @relation("ReviewReceived", fields: [toUserId], references: [id], onDelete: Cascade)
+  
+  jobId             String
+  job               Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  
+  rating            Float @default(5)
+  comment           String?
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  @@unique([jobId, fromUserId, toUserId])
+  @@index([fromUserId])
+  @@index([toUserId])
+  @@index([jobId])
+}
+
+model Transaction {
+  id                String @id @default(cuid())
+  userId            String
+  user              User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  amount            Float
+  type              TransactionType
+  description       String?
+  
+  balanceBefore     Float
+  balanceAfter      Float
+  
+  paymentMethod     String?
+  stripeTransactionId String?
+  
+  status            String @default("completed") // pending, completed, failed
+  
+  createdAt         DateTime @default(now())
+  
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model WithdrawalRequest {
+  id                String @id @default(cuid())
+  userId            String
+  user              User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  amount            Float
+  fee               Float
+  netAmount         Float
+  
+  status            WithdrawalStatus @default(PENDING)
+  
+  bankDetails       String? // Encrypted bank account info or Stripe account
+  
+  requestedAt       DateTime @default(now())
+  processedAt       DateTime?
+  processedBy       String? // Admin user ID
+  
+  notes             String?
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  @@index([userId])
+  @@index([status])
+  @@index([requestedAt])
+}
+
+model ActivityLog {
+  id                String @id @default(cuid())
+  userId            String
+  user              User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  activityType      ActivityType
+  description       String?
+  
+  ipAddress         String?
+  userAgent         String?
+  
+  createdAt         DateTime @default(now())
+  
+  @@index([userId])
+  @@index([activityType])
+  @@index([createdAt])
+}
+
+model NotificationPreference {
+  id                String @id @default(cuid())
+  userId            String @unique
+  user              User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  jobApproved       Boolean @default(true)
+  jobRejected       Boolean @default(true)
+  newJobPosted      Boolean @default(true)
+  withdrawalApproved Boolean @default(true)
+  referralEarning   Boolean @default(true)
+  systemUpdates     Boolean @default(true)
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model PlatformSettings {
+  id                String @id @default(cuid())
+  
+  commissionPercentage Float @default(10)
+  withdrawalFee     Float @default(2.5)
+  minWithdrawal     Float @default(10)
+  maxWithdrawal     Float @default(10000)
+  
+  maintenanceMode   Boolean @default(false)
+  
+  updatedAt         DateTime @updatedAt
+  updatedBy         String?
+}
+
+model EmailTemplate {
+  id                String @id @default(cuid())
+  name              String @unique
+  subject           String
+  htmlContent       String
+  textContent       String
+  
+  variables         String[] // Template variables
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model AuditLog {
+  id                String @id @default(cuid())
+  userId            String?
+  action            String
+  entityType        String
+  entityId          String?
+  oldValue          String?
+  newValue          String?
+  
+  createdAt         DateTime @default(now())
+  
+  @@index([userId])
+  @@index([entityType])
+  @@index([createdAt])
+}
